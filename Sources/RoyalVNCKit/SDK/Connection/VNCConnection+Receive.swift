@@ -67,6 +67,23 @@ private extension VNCConnection {
 
 		logger.logDebug("Receiving Framebuffer Update")
 
+		// The next request goes out now, before this update is read and decoded, so the server
+		// can prepare the next update while this one is decoded and drawn. Asked for only after
+		// it, every update waited a round trip plus the server's encoding on top of the decoding:
+		// a window dragged on a Mac's screen moved 13 to 21 times a second (owner, 2026-12-08,
+		// "choppiness when dragging around the finder window"). RFC 6143 allows it: "When
+		// several requests from the client are outstanding, a single update from the server may
+		// satisfy all of them" (section 4, lines 250-251; section 7.5.3, lines 805-806).
+		//
+		// Only an incremental request goes early. A non-incremental one -- the first after a resize
+		// or a change of pixel format -- is sent after the update, as before, for the framebuffer
+		// that update left; so is the one a resize inside this update calls for, below.
+		let requestedEarly = state.incrementalUpdatesEnabled && !state.areContinuousUpdatesEnabled
+
+		if requestedEarly {
+			try await sendFramebufferUpdateRequest()
+		}
+
 		let framebufferUpdate = try await VNCProtocol.FramebufferUpdate.receive(connection: connection,
 																				framebuffer: framebuffer,
 																				encodings: encodings,
@@ -83,6 +100,10 @@ private extension VNCConnection {
 		// Write out the framebuffer for testing purposes
 		try framebuffer.writeSurface()
 		*/
+
+		// Asked for already, unless the request went out non-incremental, or this update
+		// resized the framebuffer (which turns incremental updates off until the next request).
+		guard !requestedEarly || !state.incrementalUpdatesEnabled else { return }
 
 		try await sendFramebufferUpdateRequest()
 	}

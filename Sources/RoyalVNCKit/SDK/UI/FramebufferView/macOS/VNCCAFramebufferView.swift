@@ -138,6 +138,11 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
     
     private let renderSemaphore = DispatchSemaphore(value: 1)
 
+    /// Whether the framebuffer changed after the render in flight read it, so that render must be
+    /// followed by another. Guarded by `renderPendingLock`.
+    private var isRenderPending = false
+    private let renderPendingLock = NSLock()
+
     private var isMetalEnabled = false
     private var isMetalActive = false
     private let pixelFormat = MTLPixelFormat.bgra8Unorm
@@ -872,24 +877,49 @@ private extension VNCCAFramebufferView {
         
         let renderSemaphore = self.renderSemaphore
 
+        // One render at a time, but none lost: a change that arrives while a render is in flight
+        // is marked pending, and that render is followed by another. It used to be dropped, and
+        // the last change of a burst -- a dragged window's final position -- stayed off the
+        // screen, leaving pieces of the window behind, until something else changed (owner,
+        // 2026-12-08: "choppiness when dragging around the finder window").
+        renderPendingLock.lock()
+        isRenderPending = true
+        renderPendingLock.unlock()
+
         guard renderSemaphore.wait(timeout: .now()) == .success else {
             return
         }
+
+        // Cleared here, where the framebuffer is read for this render: a change after this
+        // point marks it pending again.
+        renderPendingLock.lock()
+        isRenderPending = false
+        renderPendingLock.unlock()
 
         let framebuffer = self.framebuffer
         let framebufferSize = self.framebufferSize
 
         self.renderQueue.async { [weak self] in
-            defer {
-                renderSemaphore.signal()
-            }
-            
             guard let self else {
+                renderSemaphore.signal()
+
                 return
             }
 
             self.renderIOSurface(framebuffer: framebuffer,
                                  framebufferSize: framebufferSize)
+
+            renderSemaphore.signal()
+
+            // After the signal, so a change that found the render in flight is never stranded:
+            // either it is seen pending here, or its own request gets the semaphore.
+            self.renderPendingLock.lock()
+            let isPending = self.isRenderPending
+            self.renderPendingLock.unlock()
+
+            if isPending {
+                self.requestRender()
+            }
         }
     }
 

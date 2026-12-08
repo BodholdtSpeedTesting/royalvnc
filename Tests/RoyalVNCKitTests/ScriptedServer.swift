@@ -14,6 +14,7 @@ final class ScriptedTransport: VNCTransport, @unchecked Sendable {
 	private var offset = 0
 	private var cancelled = false
 	private var written = 0
+	private var writes = [Data]()
 	private var reads = 0
 
 	init(script: [UInt8]) {
@@ -26,6 +27,14 @@ final class ScriptedTransport: VNCTransport, @unchecked Sendable {
 		defer { lock.unlock() }
 
 		return written
+	}
+
+	/// Each write the connection has made, in order.
+	var writtenMessages: [Data] {
+		lock.lock()
+		defer { lock.unlock() }
+
+		return writes
 	}
 
 	/// How many reads the connection has made of this transport, the last one -- at the script's
@@ -89,6 +98,7 @@ final class ScriptedTransport: VNCTransport, @unchecked Sendable {
 		}
 
 		written += data.count
+		writes.append(data)
 	}
 }
 

@@ -155,6 +155,28 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
     private var currentIOSurface: IOSurface?
     private var currentIOSurfaceSize: CGSize = .zero
 
+    // SNAPSHOTS. A render used to copy the framebuffer's IOSurface to the screen while the next
+    // update was being decoded into it, and showed bands of the old picture and the new together
+    // -- a window torn as it was dragged (owner, 2026-12-08). Now, when an update is wholly in,
+    // the thread that decoded it copies the surface into a texture of the view's own and waits
+    // for the copy, which needs no drawable and so never waits on the display; renders copy that
+    // texture to the screen. Three textures, so the one being written is never the latest
+    // (which a render may be about to take) nor the one a render is reading.
+
+    /// Takes snapshots one at a time: the decoding thread's, and any from elsewhere.
+    private let snapshotQueue = DispatchQueue(label: "com.royalvnc.framebufferview.snapshot",
+                                              qos: .userInteractive)
+    /// Guards the snapshot fields below.
+    private let snapshotLock = NSLock()
+    private var snapshotTextures = [MTLTexture]()
+    private var snapshotSize: CGSize = .zero
+    private var snapshotSourceTexture: MTLTexture?
+    private var snapshotSourceSurface: IOSurface?
+    /// The texture holding the newest whole update, if any.
+    private var latestSnapshot: Int?
+    /// The texture a render is reading, if any.
+    private var presentingSnapshot: Int?
+
     @objc
 	public init(frame frameRect: CGRect,
 				framebuffer: VNCFramebuffer,
@@ -939,8 +961,30 @@ private extension VNCCAFramebufferView {
             return
         }
 
-        guard let ioSurfaceTexture = ensureIOSurfaceTexture(surface: framebuffer.ioSurface,
-                                                            size: framebufferSize) else {
+        // The newest snapshot, when there is one of this size; else the surface itself (the first
+        // picture, or one shown before any update has finished).
+        snapshotLock.lock()
+
+        var snapshot: MTLTexture?
+
+        if let latestSnapshot,
+           snapshotSize == framebufferSize {
+            snapshot = snapshotTextures[latestSnapshot]
+            presentingSnapshot = latestSnapshot
+        }
+
+        snapshotLock.unlock()
+
+        defer {
+            if snapshot != nil {
+                snapshotLock.lock()
+                presentingSnapshot = nil
+                snapshotLock.unlock()
+            }
+        }
+
+        guard let ioSurfaceTexture = snapshot ?? ensureIOSurfaceTexture(surface: framebuffer.ioSurface,
+                                                                        size: framebufferSize) else {
             DispatchQueue.main.async { [weak self] in
                 guard let self else {
                     return
@@ -972,8 +1016,10 @@ private extension VNCCAFramebufferView {
                                    y: 0,
                                    z: 0)
         
-        let sourceSize = MTLSize(width: width,
-                                 height: height,
+        // No more than both textures hold: the drawable's size follows a resize on the main
+        // thread, and may lag the framebuffer's for a render.
+        let sourceSize = MTLSize(width: min(width, ioSurfaceTexture.width, drawable.texture.width),
+                                 height: min(height, ioSurfaceTexture.height, drawable.texture.height),
                                  depth: 1)
 
         blitEncoder.copy(from: ioSurfaceTexture,
@@ -990,6 +1036,100 @@ private extension VNCCAFramebufferView {
         
         commandBuffer.present(drawable)
         commandBuffer.commit()
+
+        // A snapshot stays the render's until the copy from it is done.
+        if snapshot != nil {
+            commandBuffer.waitUntilCompleted()
+        }
+    }
+
+    /// Copies the framebuffer, as the last whole update left it, into a texture of the view's own,
+    /// and waits for the copy. False when the view is not rendering with Metal, or the surface
+    /// cannot be read; the render then reads the framebuffer as before.
+    func takeSnapshot(of framebuffer: VNCFramebuffer) -> Bool {
+        guard isMetalActive,
+              let metalDevice,
+              let commandQueue,
+              let surface = framebuffer.ioSurface,
+              isSurfaceAligned(surface) else {
+            return false
+        }
+
+        let size = framebuffer.size.cgSize
+        let width = Int(size.width)
+        let height = Int(size.height)
+
+        guard width > 0,
+              height > 0 else {
+            return false
+        }
+
+        snapshotLock.lock()
+
+        if snapshotSourceSurface !== surface ||
+            snapshotSize != size ||
+            snapshotSourceTexture == nil {
+            let sourceDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat,
+                                                                            width: width,
+                                                                            height: height,
+                                                                            mipmapped: false)
+            sourceDescriptor.usage = [ .shaderRead ]
+            sourceDescriptor.storageMode = .shared
+
+            let snapshotDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat,
+                                                                              width: width,
+                                                                              height: height,
+                                                                              mipmapped: false)
+            snapshotDescriptor.usage = [ .shaderRead ]
+            snapshotDescriptor.storageMode = .private
+
+            snapshotSourceTexture = metalDevice.makeTexture(descriptor: sourceDescriptor,
+                                                            iosurface: surface,
+                                                            plane: 0)
+            snapshotTextures = (0..<3).compactMap { _ in metalDevice.makeTexture(descriptor: snapshotDescriptor) }
+            snapshotSourceSurface = surface
+            snapshotSize = size
+            latestSnapshot = nil
+            // A render reading a texture of the old size holds it; none of the new is being read.
+            presentingSnapshot = nil
+        }
+
+        guard let source = snapshotSourceTexture,
+              snapshotTextures.count == 3,
+              let target = (0..<3).first(where: { $0 != latestSnapshot && $0 != presentingSnapshot }) else {
+            snapshotLock.unlock()
+
+            return false
+        }
+
+        let destination = snapshotTextures[target]
+
+        snapshotLock.unlock()
+
+        guard let commandBuffer = commandQueue.makeCommandBuffer(),
+              let blitEncoder = commandBuffer.makeBlitCommandEncoder() else {
+            return false
+        }
+
+        blitEncoder.copy(from: source,
+                         sourceSlice: 0,
+                         sourceLevel: 0,
+                         sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                         sourceSize: MTLSize(width: width, height: height, depth: 1),
+                         to: destination,
+                         destinationSlice: 0,
+                         destinationLevel: 0,
+                         destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blitEncoder.endEncoding()
+
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+
+        snapshotLock.lock()
+        latestSnapshot = target
+        snapshotLock.unlock()
+
+        return true
     }
 
     func ensureIOSurfaceTexture(surface: IOSurface?,
@@ -1099,6 +1239,15 @@ extension VNCCAFramebufferView: VNCConnectionDelegate {
         guard !settings.useDisplayLink,
               displayLink == nil else {
             return
+        }
+
+        // An update's regions are reported together once it is decoded: the last renders them all.
+        guard framebuffer.batchNotification != .earlierRegion else {
+            return
+        }
+
+        snapshotQueue.sync {
+            _ = self.takeSnapshot(of: framebuffer)
         }
 
         requestRender()

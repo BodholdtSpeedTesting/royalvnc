@@ -102,6 +102,19 @@ public final class VNCFramebuffer: NSObjectOrAnyObject {
     // MARK: - Private Properties
     private var isBatchingUpdates = false
     private var regionsUpdatedInBatch = [VNCRegion]()
+
+    /// Where the delegate's notification of an updated region falls: outside a batch, or among a
+    /// batch's notifications, all made together when one framebuffer update has been decoded.
+    enum BatchNotification {
+        case none
+        case earlierRegion
+        case lastRegion
+    }
+
+    /// The notification being made now, read by a view during it, on the thread that decodes:
+    /// the macOS view renders once a whole update is in, at its last region
+    /// (`VNCCAFramebufferView`).
+    private(set) var batchNotification = BatchNotification.none
     
 #if canImport(CoreGraphics)
 	private static let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
@@ -552,9 +565,13 @@ extension VNCFramebuffer {
         // NOTE: Only for debugging!
 //        logger.logInfo("regionsUpdatedInBatch: \(regionsUpdatedInBatch.count)")
         
-        for region in regionsUpdatedInBatch {
+        for (index, region) in regionsUpdatedInBatch.enumerated() {
+            batchNotification = index == regionsUpdatedInBatch.count - 1 ? .lastRegion : .earlierRegion
+
             notifyDelegateFramebufferDidUpdate(region: region)
         }
+
+        batchNotification = .none
     }
 }
 

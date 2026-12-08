@@ -37,6 +37,7 @@ private final class RequestWatcher: VNCConnectionDelegate, @unchecked Sendable {
 	private let lock = NSLock()
 	private var transport: ScriptedTransport?
 	private var atDraws = [[Request]]()
+	private var batchNotifications = [VNCFramebuffer.BatchNotification]()
 	private var ended = false
 
 	init(transport: ScriptedTransport) {
@@ -48,6 +49,14 @@ private final class RequestWatcher: VNCConnectionDelegate, @unchecked Sendable {
 		defer { lock.unlock() }
 
 		return (atDraws, ended)
+	}
+
+	/// Where each drawn rectangle's notification fell in its update's batch.
+	var batches: [VNCFramebuffer.BatchNotification] {
+		lock.lock()
+		defer { lock.unlock() }
+
+		return batchNotifications
 	}
 
 	func connection(_ connection: VNCConnection, stateDidChange connectionState: VNCConnection.ConnectionState) {
@@ -74,6 +83,7 @@ private final class RequestWatcher: VNCConnectionDelegate, @unchecked Sendable {
 
 		lock.lock()
 		atDraws.append(requests)
+		batchNotifications.append(framebuffer.batchNotification)
 		lock.unlock()
 	}
 
@@ -83,7 +93,7 @@ private final class RequestWatcher: VNCConnectionDelegate, @unchecked Sendable {
 final class EarlyUpdateRequestTests: XCTestCase {
 	/// Runs the scripted server's handshake for a `width` by 1 framebuffer, then `messages`, and
 	/// returns the requests written at each drawn rectangle and in all.
-	private func run(width: UInt16, messages: [UInt8]) async -> (atDraws: [[Request]], all: [Request]) {
+	private func run(width: UInt16, messages: [UInt8]) async -> (atDraws: [[Request]], all: [Request], batches: [VNCFramebuffer.BatchNotification]) {
 		let transport = ScriptedTransport(script: ScriptedServer.serverInit(width: width, height: 1) + messages)
 		let watcher = RequestWatcher(transport: transport)
 
@@ -117,7 +127,7 @@ final class EarlyUpdateRequestTests: XCTestCase {
 
 		XCTAssertTrue(watcher.result.ended, "still connected after 10 s")
 
-		return (watcher.result.atDraws, transport.writtenMessages.compactMap(Request.init))
+		return (watcher.result.atDraws, transport.writtenMessages.compactMap(Request.init), watcher.batches)
 	}
 
 	/// A Raw update of one 4x1 rectangle.
@@ -135,7 +145,7 @@ final class EarlyUpdateRequestTests: XCTestCase {
 		rawUpdate(&messages)
 		rawUpdate(&messages)
 
-		let (atDraws, all) = await run(width: 4, messages: messages.bytes)
+		let (atDraws, all, _) = await run(width: 4, messages: messages.bytes)
 
 		let full = Request(incremental: false, width: 4, height: 1)
 		let incremental = Request(incremental: true, width: 4, height: 1)
@@ -144,6 +154,27 @@ final class EarlyUpdateRequestTests: XCTestCase {
 		XCTAssertEqual(atDraws.first, [full, incremental], "requests written when the first update was drawn")
 		XCTAssertEqual(atDraws.last, [full, incremental, incremental], "requests written when the second update was drawn")
 		XCTAssertEqual(all, [full, incremental, incremental], "requests written in all")
+	}
+
+	/// The Mac view renders once an update is wholly decoded, at its last region (it copies the
+	/// framebuffer then, and draws from the copy, so no render shows an update half written). Two
+	/// updates, of three rectangles and of one: each one's regions are reported together after it,
+	/// the last of them marked last.
+	func testAnUpdatesLastRegionIsMarked() async {
+		var messages = ServerStream()
+		messages.u8(0)
+		messages.framebufferUpdateHeader(rectangles: 3)
+
+		for x in [0, 1, 2] as [UInt16] {
+			messages.rectangle(x: x, y: 0, width: 1, height: 1, encoding: 0)
+			messages.append([0x10, 0x20, 0x30, 0])
+		}
+
+		rawUpdate(&messages)
+
+		let (_, _, batches) = await run(width: 4, messages: messages.bytes)
+
+		XCTAssertEqual(batches, [.earlierRegion, .earlierRegion, .lastRegion, .lastRegion])
 	}
 
 	/// A DesktopSize inside an update: the early request was for the old size, so the new size's
@@ -158,7 +189,7 @@ final class EarlyUpdateRequestTests: XCTestCase {
 		messages.rectangle(x: 0, y: 0, width: 4, height: 1, encoding: 0)
 		messages.append([UInt8](repeating: 0x7f, count: 16))
 
-		let (_, all) = await run(width: 4, messages: messages.bytes)
+		let (_, all, _) = await run(width: 4, messages: messages.bytes)
 
 		XCTAssertEqual(all, [
 			Request(incremental: false, width: 4, height: 1),  // after ServerInit

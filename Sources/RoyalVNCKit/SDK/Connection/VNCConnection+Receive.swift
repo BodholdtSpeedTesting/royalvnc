@@ -23,6 +23,9 @@ extension VNCConnection {
 }
 
 private extension VNCConnection {
+	/// How many incremental FramebufferUpdateRequests are kept waiting at the server.
+	static let waitingRequests = 3
+
 	func receive() async throws {
 		guard !state.disconnectRequested else {
 			// Just ignore, since disconnect has already been requested
@@ -82,6 +85,20 @@ private extension VNCConnection {
 
 		if requestedEarly {
 			try await sendFramebufferUpdateRequest()
+
+			// More than one waiting: a Mac's screen sharing answers each request with one rectangle
+			// of what changed, so a window moved arrived over several updates, in strips (packet
+			// capture, 2026-12-09: 614 updates for 615 requests, one rectangle each). With several
+			// requests waiting, the rest of the change can follow at once. Each update takes one and
+			// this sends one, so the number stays; a server that answers several with one update
+			// (RFC 6143 section 4, lines 250-251) leaves fewer waiting, never more.
+			if !state.extraRequestsSent {
+				state.extraRequestsSent = true
+
+				for _ in 1..<Self.waitingRequests {
+					try await sendFramebufferUpdateRequest()
+				}
+			}
 		}
 
 		let framebufferUpdate = try await VNCProtocol.FramebufferUpdate.receive(connection: connection,

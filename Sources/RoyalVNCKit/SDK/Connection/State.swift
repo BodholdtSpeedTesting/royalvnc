@@ -89,6 +89,9 @@ extension VNCConnection {
 		var desktopName: String?
 
 		var incrementalUpdatesEnabled = false
+		/// Whether the extra incremental requests that keep `VNCConnection.waitingRequests` waiting
+		/// at the server have gone out for the framebuffer as it is (a resize sends them again).
+		var extraRequestsSent = false
 
 		var areContinuousUpdatesSupported = false
 		var areContinuousUpdatesEnabled = false

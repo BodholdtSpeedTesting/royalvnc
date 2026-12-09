@@ -43,6 +43,7 @@ extension VNCConnection {
 							 pixelFormat: VNCProtocol.PixelFormat,
 							 colorMapFrom previous: VNCFramebuffer? = nil) {
 		state.incrementalUpdatesEnabled = false
+		state.extraRequestsSent = false
 
 		let newFramebuffer: VNCFramebuffer
 

@@ -129,7 +129,7 @@ final class EarlyUpdateRequestTests: XCTestCase {
 	}
 
 	/// Two updates: each has asked for the next before its rectangle is drawn, and none asks again
-	/// after it.
+	/// after it. The first also sends the extra requests that keep three waiting at the server.
 	func testTheNextUpdateIsAskedForBeforeThisOneIsDrawn() async {
 		var messages = ServerStream()
 		rawUpdate(&messages)
@@ -141,9 +141,9 @@ final class EarlyUpdateRequestTests: XCTestCase {
 		let incremental = Request(incremental: true, width: 4, height: 1)
 
 		XCTAssertEqual(atDraws.count, 2, "rectangles drawn")
-		XCTAssertEqual(atDraws.first, [full, incremental], "requests written when the first update was drawn")
-		XCTAssertEqual(atDraws.last, [full, incremental, incremental], "requests written when the second update was drawn")
-		XCTAssertEqual(all, [full, incremental, incremental], "requests written in all")
+		XCTAssertEqual(atDraws.first, [full, incremental, incremental, incremental], "requests written when the first update was drawn")
+		XCTAssertEqual(atDraws.last, [full, incremental, incremental, incremental, incremental], "requests written when the second update was drawn")
+		XCTAssertEqual(all, [full, incremental, incremental, incremental, incremental], "requests written in all")
 	}
 
 	/// A DesktopSize inside an update: the early request was for the old size, so the new size's
@@ -163,8 +163,12 @@ final class EarlyUpdateRequestTests: XCTestCase {
 		XCTAssertEqual(all, [
 			Request(incremental: false, width: 4, height: 1),  // after ServerInit
 			Request(incremental: true, width: 4, height: 1),   // early, at the DesktopSize update
+			Request(incremental: true, width: 4, height: 1),   // and the two extra waiting
+			Request(incremental: true, width: 4, height: 1),
 			Request(incremental: false, width: 8, height: 1),  // after it: the new size, in full
 			Request(incremental: true, width: 8, height: 1),   // early, at the Raw update
+			Request(incremental: true, width: 8, height: 1),   // the new size's two extra
+			Request(incremental: true, width: 8, height: 1),
 		])
 	}
 }

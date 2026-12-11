@@ -21,6 +21,10 @@ extension NWConnection: NetworkConnection {
         tcpOptions.keepaliveInterval = Int(TCPKeepalive.intervalSeconds)
         tcpOptions.keepaliveCount = Int(TCPKeepalive.probeCount)
 
+        // No delay: a pointer event and the update request after it go out at
+        // once, not held for an acknowledgement (Socket's TCP_NODELAY says why).
+        tcpOptions.noDelay = true
+
         let connectionParameters = NWParameters(tls: nil,
                                                 tcp: tcpOptions)
 

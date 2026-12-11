@@ -140,6 +140,15 @@ final class Socket: @unchecked Sendable {
         // (TCPKeepalive). An option a platform refuses leaves its own setting
         // (two hours, by default): no connection fails for want of it.
         _ = Self.enableKeepalive(nativeSocket)
+
+        // No delay (TCP_NODELAY), so that a small message goes out at once
+        // rather than waiting, under Nagle's algorithm, for the reply to the
+        // one before it. A viewer sends pointer events and update requests on
+        // the same socket: with a pointer event unacknowledged, the next update
+        // request waited for the server's delayed acknowledgement (about 40 ms
+        // on Linux, up to 200 ms on Windows), and a picture that kept 40 a
+        // second with the mouse still fell to 10 to 20 while it moved.
+        _ = Self.setOptions([Self.noDelayOption], on: nativeSocket)
     }
 
     /// The options `TCPKeepalive` asks for, as this platform spells them:
@@ -177,11 +186,29 @@ final class Socket: @unchecked Sendable {
 #endif
     }
 
+    /// TCP_NODELAY on, as this platform spells it. Windows numbers it 1
+    /// (ws2def.h), literal here as the keepalive options are.
+    static var noDelayOption: (level: Int32, name: Int32, value: Int32) {
+#if canImport(Glibc) || canImport(Android)
+        return (Int32(IPPROTO_TCP), TCP_NODELAY, 1)
+#elseif canImport(WinSDK)
+        return (Int32(IPPROTO_TCP.rawValue), 1, 1)    // TCP_NODELAY
+#elseif canImport(Darwin)
+        return (IPPROTO_TCP, TCP_NODELAY, 1)
+#endif
+    }
+
     /// Sets `keepaliveOptions` on `socket`; false where any is refused.
     private static func enableKeepalive(_ socket: NativeSocket) -> Bool {
+        setOptions(keepaliveOptions, on: socket)
+    }
+
+    /// Sets each of `options` on `socket`; false where any is refused.
+    private static func setOptions(_ options: [(level: Int32, name: Int32, value: Int32)],
+                                   on socket: NativeSocket) -> Bool {
         var all = true
 
-        for option in keepaliveOptions {
+        for option in options {
             var value = option.value
 
 #if canImport(WinSDK)

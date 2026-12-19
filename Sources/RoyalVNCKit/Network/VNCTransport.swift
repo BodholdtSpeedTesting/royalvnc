@@ -165,7 +165,11 @@ public final class NWConnectionTransport: VNCTransport {
 	private static func state(from state: NWConnection.State) -> VNCTransportState {
 		switch state {
 			case .setup: .setup
-			case .waiting(let error): .waiting(error)
+			// A refusal is an answer, not a delay: reported as the failure it is, as
+			// `NWConnection.status` does (`NWConnection.isAnAnswer`). Without it a closed
+			// port waited out the whole connection timeout, since 1d50ace made this the
+			// default transport.
+			case .waiting(let error): NWConnection.isAnAnswer(error) ? .failed(error) : .waiting(error)
 			case .preparing: .preparing
 			case .ready: .ready
 			case .failed(let error): .failed(error)

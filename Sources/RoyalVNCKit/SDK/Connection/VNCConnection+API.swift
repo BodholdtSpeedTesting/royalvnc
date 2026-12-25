@@ -34,6 +34,48 @@ public extension VNCConnection {
 	}
 }
 
+// MARK: - An update of one area, asked for by the embedder
+public extension VNCConnection {
+	/// Asks the server for the whole contents of one area of the framebuffer now: a
+	/// FramebufferUpdateRequest with *incremental* false (RFC 6143 7.5.3: the server is to
+	/// "send the entire contents of the specified area as soon as possible"). The kit's own
+	/// requests always name the whole framebuffer and, once it has the picture, are
+	/// incremental, which a server answers only when something has changed. So on a still
+	/// screen they cannot tell a server that is answering from one that has stopped; a
+	/// request for a small area, answered at once by a working server, can, and costs that
+	/// area's pixels rather than the screen's (watch `framebufferUpdatesReceived` for the
+	/// answer). A server is to answer one even while continuous updates are on (rfbproto,
+	/// EnableContinuousUpdates: "Non-incremental update requests must however be honored").
+	///
+	/// The area is clipped to the framebuffer. Returns false, and sends nothing, when there
+	/// is no framebuffer yet or nothing of the area is left; true when the request is queued,
+	/// behind any input already queued.
+	///
+	/// The update that answers it, like every update, sends the kit's next incremental
+	/// request when the kit is not on continuous updates, so each answered request leaves one
+	/// more request outstanding with the server. RFC 6143 allows that ("a single update from
+	/// the server may satisfy all of them", section 4, line 251; section 7.5.3, lines 805-806);
+	/// a server that keeps only whether a request is outstanding sees no difference.
+	@discardableResult
+	func requestUpdate(x: UInt16, y: UInt16, width: UInt16, height: UInt16) -> Bool {
+		guard let framebuffer else { return false }
+
+		let size = framebuffer.size
+		let right = min(Int(x) + Int(width), Int(size.width))
+		let bottom = min(Int(y) + Int(height), Int(size.height))
+
+		guard Int(x) < right, Int(y) < bottom else { return false }
+
+		enqueueClientToServerMessage(VNCProtocol.FramebufferUpdateRequest(incremental: false,
+																		  xPosition: x,
+																		  yPosition: y,
+																		  width: UInt16(right - Int(x)),
+																		  height: UInt16(bottom - Int(y))))
+
+		return true
+	}
+}
+
 public extension VNCConnection {
 #if canImport(ObjectiveC)
     @objc

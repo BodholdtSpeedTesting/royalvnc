@@ -407,6 +407,27 @@ public final class VNCConnection: NSObjectOrAnyObject {
 #endif
 	private var rectanglesByEncodingStorage: [Int32: Int] = [:]
 
+	/// How many FramebufferUpdate messages have arrived and been read in full, each counted
+	/// once whatever it holds -- one with no rectangles too, which is what a server sends for
+	/// a requested area of no pixels, and which no delegate call reports, since nothing was
+	/// drawn. With `requestUpdate(x:y:width:height:)`, it tells an embedder whether a server
+	/// is still answering at all, which the drawing calls cannot while the screen is still.
+	public var framebufferUpdatesReceived: Int {
+		rectanglesByEncodingLock.lock()
+		defer { rectanglesByEncodingLock.unlock() }
+
+		return framebufferUpdatesReceivedStorage
+	}
+
+	private var framebufferUpdatesReceivedStorage = 0
+
+	/// Counts an update read in full. Called on the connection's own task.
+	func countUpdate() {
+		rectanglesByEncodingLock.lock()
+		framebufferUpdatesReceivedStorage += 1
+		rectanglesByEncodingLock.unlock()
+	}
+
 	/// Counts a batch of rectangles. Called on the connection's own task.
 	func countRectangles(_ rectangles: [VNCProtocol.Rectangle]) {
 		guard !rectangles.isEmpty else { return }

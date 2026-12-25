@@ -95,6 +95,7 @@ private extension VNCConnection {
 		// update already carries every rectangle it read and the protocol layer
 		// has no reference to the connection. See `rectanglesByEncoding`.
 		countRectangles(framebufferUpdate.rectangles)
+		countUpdate()
 
 		/*
 		// Write out the framebuffer for testing purposes

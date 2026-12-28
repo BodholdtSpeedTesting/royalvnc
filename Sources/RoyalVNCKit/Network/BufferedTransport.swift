@@ -153,10 +153,15 @@ final class BufferedTransport: VNCTransport {
 	}
 }
 
-/// How many bytes reads of a connection's transports have brought back, added up on the connection's own task and read
-/// from any.
+/// How many bytes reads of a connection's transports have brought back, added up on whatever task or thread reads
+/// them (a TLS layer's own too) and read from any.
 final class ByteTally: @unchecked Sendable {
+	// Not a bare `NSLock()`: see `negotiatedSecurityMethodLock` in VNCConnection.swift.
+#if canImport(Glibc) || canImport(Android) || canImport(WinSDK)
+	private let lock = Spinlock()
+#else
 	private let lock = NSLock()
+#endif
 	private var sum = 0
 
 	var total: Int {

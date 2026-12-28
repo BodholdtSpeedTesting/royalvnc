@@ -421,6 +421,16 @@ public final class VNCConnection: NSObjectOrAnyObject {
 
 	private var framebufferUpdatesReceivedStorage = 0
 
+	/// Rises whenever anything at all arrives from the server, part of an update too: an update is
+	/// counted by `framebufferUpdatesReceived`, and drawn, only once it has been read in full, and a
+	/// large one on a slow link can take minutes, in which this tells an embedder that the server is
+	/// still sending. It counts the bytes read from the transport. After a VeNCrypt upgrade those the
+	/// TLS layer reads from the plain transport and those it hands on both count, so it says that
+	/// something came, not exactly how much.
+	public var bytesReceived: Int { receivedTally.total }
+
+	private let receivedTally = ByteTally()
+
 	/// Counts an update read in full. Called on the connection's own task.
 	func countUpdate() {
 		rectanglesByEncodingLock.lock()
@@ -611,9 +621,9 @@ public final class VNCConnection: NSObjectOrAnyObject {
         let connection: TransportNetworkConnection
 
         if let provided = transportProvider?(settings.hostname, settings.port) {
-            connection = TransportNetworkConnection(transport: provided)
+            connection = TransportNetworkConnection(transport: provided, tally: receivedTally)
         } else {
-            connection = TransportNetworkConnection(settings: connectionSettings)
+            connection = TransportNetworkConnection(settings: connectionSettings, tally: receivedTally)
         }
 
         connection.setStatusUpdateHandler(connectionStatusDidChange)

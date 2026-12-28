@@ -266,8 +266,12 @@ final class TransportNetworkConnection: NetworkConnection {
 	/// with it.
 	private(set) var transport: any VNCTransport
 
-	init(transport: any VNCTransport) {
-		self.transport = BufferedTransport(transport)
+	/// Counts what every transport this carries brings back, one put in place later too.
+	private let tally: ByteTally
+
+	init(transport: any VNCTransport, tally: ByteTally = ByteTally()) {
+		self.tally = tally
+		self.transport = BufferedTransport(transport, tally: tally)
 	}
 
 	/// Puts a new transport in place of the current one, keeping the status
@@ -281,7 +285,7 @@ final class TransportNetworkConnection: NetworkConnection {
 		let handler = statusUpdateHandler
 
 		transport.setTransportStateHandler(nil)
-		transport = BufferedTransport(replacement)
+		transport = BufferedTransport(replacement, tally: tally)
 
 		// Re-installed rather than left behind: the connection follows the
 		// transport's lifecycle through this, and after a swap it would
@@ -297,10 +301,14 @@ final class TransportNetworkConnection: NetworkConnection {
 	/// Through `init(transport:)`, so that a dialled transport's reads are
 	/// served in blocks as a supplied one's are.
 	convenience init(settings: NetworkConnectionSettings) {
+		self.init(settings: settings, tally: ByteTally())
+	}
+
+	convenience init(settings: NetworkConnectionSettings, tally: ByteTally) {
 #if canImport(Network)
-		self.init(transport: NWConnectionTransport(NWConnection(settings: settings)))
+		self.init(transport: NWConnectionTransport(NWConnection(settings: settings)), tally: tally)
 #else
-		self.init(transport: SocketConnectionTransport(SocketNetworkConnection(settings: settings)))
+		self.init(transport: SocketConnectionTransport(SocketNetworkConnection(settings: settings)), tally: tally)
 #endif
 	}
 

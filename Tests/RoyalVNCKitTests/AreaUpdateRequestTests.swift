@@ -238,4 +238,30 @@ final class AreaUpdateRequestTests: XCTestCase {
 
 		XCTAssertTrue(holds(within: 5) { self.connection.framebufferUpdatesReceived == 2 }, "and one of a rectangle")
 	}
+
+	func testBytesAreCountedAsTheyArriveBeforeTheirUpdateIsWhole() async throws {
+		try await start()
+
+		let atFirst = connection.bytesReceived
+		XCTAssertGreaterThan(atFirst, 0, "the handshake's")
+
+		var update = ServerStream()
+		update.u8(0)
+		update.framebufferUpdateHeader(rectangles: 1)
+		update.rectangle(x: 0, y: 0, width: 8, height: 4, encoding: 0)
+		update.append([UInt8](repeating: 0x20, count: 8 * 4 * 4))
+
+		// All but the last byte, in two parts: each counted as it comes, and no update yet.
+		let half = update.bytes.count / 2
+		transport.feed(Array(update.bytes[..<half]))
+		XCTAssertTrue(holds(within: 5) { self.connection.bytesReceived == atFirst + half })
+
+		transport.feed(Array(update.bytes[half..<update.bytes.count - 1]))
+		XCTAssertTrue(holds(within: 5) { self.connection.bytesReceived == atFirst + update.bytes.count - 1 })
+		XCTAssertEqual(connection.framebufferUpdatesReceived, 0)
+
+		transport.feed([update.bytes[update.bytes.count - 1]])
+		XCTAssertTrue(holds(within: 5) { self.connection.framebufferUpdatesReceived == 1 })
+		XCTAssertEqual(connection.bytesReceived, atFirst + update.bytes.count)
+	}
 }

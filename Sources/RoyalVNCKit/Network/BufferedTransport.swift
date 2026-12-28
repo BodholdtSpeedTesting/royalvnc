@@ -51,8 +51,12 @@ final class BufferedTransport: VNCTransport {
 	/// What reads of `base` brought back that no reader has taken yet.
 	private let received = ReceivedBytes()
 
-	init(_ base: any VNCTransport) {
+	/// Counts what each read of `base` brings back.
+	private let tally: ByteTally
+
+	init(_ base: any VNCTransport, tally: ByteTally = ByteTally()) {
 		self.base = base
+		self.tally = tally
 	}
 
 	var isTransportReady: Bool { base.isTransportReady }
@@ -143,6 +147,28 @@ final class BufferedTransport: VNCTransport {
 			throw VNCError.protocol(.invalidData)
 		}
 
+		tally.add(block.count)
+
 		return block
+	}
+}
+
+/// How many bytes reads of a connection's transports have brought back, added up on the connection's own task and read
+/// from any.
+final class ByteTally: @unchecked Sendable {
+	private let lock = NSLock()
+	private var sum = 0
+
+	var total: Int {
+		lock.lock()
+		defer { lock.unlock() }
+
+		return sum
+	}
+
+	func add(_ count: Int) {
+		lock.lock()
+		sum += count
+		lock.unlock()
 	}
 }
